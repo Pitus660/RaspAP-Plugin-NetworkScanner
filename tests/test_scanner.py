@@ -28,8 +28,9 @@ class ScannerTests(unittest.TestCase):
 
     def test_scope_is_bound_to_the_wifi_peer_and_caps_broad_networks(self):
         def net_info(*args):
-            if args[1] == "route":
+            if args == ("-4", "route", "show", "default"):
                 return [{"dev": "wlan1", "gateway": "192.168.0.1"}]
+            self.assertEqual(args, ("address", "show", "up"))
             return [
                 {"ifname": "wlan1", "ifindex": 4, "link_type": "ether",
                  "address": "02:22:33:44:55:66", "flags": ["UP", "LOWER_UP"],

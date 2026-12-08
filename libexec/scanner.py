@@ -64,7 +64,7 @@ def interface_contexts():
     """Scope candidates use the actual LAN subnet, never input CIDRs."""
     routes = ip_json("-4", "route", "show", "default")
     listed = set()
-    for link in ip_json("-4", "address", "show", "up"):
+    for link in ip_json("address", "show", "up"):
         name = link["ifname"]
         flags = set(link.get("flags", ()))
         if not INTERFACE.fullmatch(name) or link.get("link_type") != "ether":
