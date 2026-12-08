@@ -1,0 +1,14 @@
+{
+  "name": "Network Scanner",
+  "version": "v1.0.0",
+  "description": "Discover local devices, check common TCP ports, and review scheduled device changes.",
+  "author": "Network Scanner contributors",
+  "plugin_uri": "https://github.com/Pitus660/RaspAP-Plugin-NetworkScanner",
+  "plugin_docs": "https://github.com/Pitus660/RaspAP-Plugin-NetworkScanner#readme",
+  "license": "GPL-3.0-only",
+  "namespace": "RaspAP\\Plugins\\NetworkScanner",
+  "default_locale": "en_US",
+  "icon": "fas fa-network-wired",
+  "install_path": "plugins",
+  "manifest_version": "1.0"
+}
