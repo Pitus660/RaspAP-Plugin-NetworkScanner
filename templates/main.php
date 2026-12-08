@@ -174,6 +174,9 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
             · <?= $escape($status['message']) ?> <?= $escape($stamp($status['at'])) ?>
           <?php endif; ?>
         </p>
+        <?php if ($settings['enabled'] && isset($settings['interface'], $settings['network'])): ?>
+          <p>Selected network: <strong><?= $escape($settings['interface'] . ' · ' . $settings['network']) ?></strong></p>
+        <?php endif; ?>
         <p>Monitoring uses cron and pauses if the selected network changes. A device is marked missing after the configured number of successful checks without a response.</p>
         <?php if ($canChange && $settings['enabled']): ?>
           <form action="<?= $escape($url('monitoring')) ?>" method="post" class="mb-3">
@@ -211,6 +214,34 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
               <button type="submit" name="operation" value="enable" class="btn btn-primary"><?= $settings['enabled'] ? 'Save monitoring settings' : 'Enable monitoring' ?></button>
             </fieldset>
           </form>
+        <?php endif; ?>
+
+        <?php $known = $data['monitor']['known'] ?? []; ?>
+        <?php if ($known): ?>
+          <details class="mt-4">
+            <summary>Observed devices (<?= count($known) ?>)</summary>
+            <div class="table-responsive mt-2">
+              <table class="table table-sm">
+                <thead><tr><th>Device</th><th>Last seen</th><th>Presence</th></tr></thead>
+                <tbody>
+                  <?php foreach ($known as $entry): ?>
+                    <?php
+                    $device = $entry['device'];
+                    $presence = $entry['misses'] === 0 ? 'Seen'
+                        : ($entry['misses'] >= $settings['missing_after'] ? 'Missing' : 'Awaiting recheck');
+                    ?>
+                    <tr>
+                      <td><?= $escape($device['name'] ?: $device['type']) ?> · <code><?= $escape($device['mac']) ?></code>
+                        <?php if ($device['ips']): ?> · <?= $escape(implode(', ', $device['ips'])) ?><?php endif; ?>
+                      </td>
+                      <td><?= $escape($stamp($entry['last_seen'])) ?></td>
+                      <td><?= $escape($presence) ?></td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
+          </details>
         <?php endif; ?>
 
       <?php elseif ($data !== null && $tab === 'reports'): ?>

@@ -5,7 +5,7 @@ Discover devices on a selected local network from the RaspAP sidebar. Use **Scan
 | Tab | What you can do |
 | --- | --- |
 | **Scan** | Select a network adapter, discover IPv4 devices, and see IP addresses, MAC addresses, vendor, DHCP hostname when available, and suggested device type. Edit the type or check common TCP ports on a discovered address. |
-| **Monitoring** | Choose an adapter and set the scan interval from 1 to 1,440 minutes. The default interval is 15 minutes. A device is marked missing after two successful scans without a response by default. |
+| **Monitoring** | Choose an adapter and set the scan interval from 1 to 1,440 minutes. The default interval is 15 minutes. See when each device was last observed. By default, two successful scans without a response mark a device missing. |
 | **Reports** | Review the last 60 successful monitoring scans. The first establishes a baseline. Later reports show which devices are new, missing, or back. |
 | **About** | See the installed and repository versions, open the GitHub project, and install a newer version from the RaspAP UI. |
 

@@ -63,6 +63,7 @@ def ip_json(*args):
 def interface_contexts():
     """Scope candidates use the actual LAN subnet, never input CIDRs."""
     routes = ip_json("-4", "route", "show", "default")
+    listed = set()
     for link in ip_json("-4", "address", "show", "up"):
         name = link["ifname"]
         flags = set(link.get("flags", ()))
@@ -111,11 +112,15 @@ def interface_contexts():
                                  if MAC.fullmatch(entry.get("lladdr", ""))
                                  and not {"FAILED", "INCOMPLETE"}.intersection(entry.get("state", []))), "")
             fingerprint = [
-                name, link["ifindex"], link.get("address", ""), label,
+                name, link.get("address", ""), label,
                 str(local.network), str(network), gateway, identity,
             ]
+            scope_id = hashlib.sha256(json.dumps(fingerprint).encode()).hexdigest()
+            if scope_id in listed:
+                continue
+            listed.add(scope_id)
             yield {
-                "id": hashlib.sha256(json.dumps(fingerprint).encode()).hexdigest(),
+                "id": scope_id,
                 "interface": name, "address": str(local.ip), "network": str(network),
                 "label": label, "gateway": gateway, "monitorable": bool(MAC.fullmatch(identity)),
                 "access_point": bool(access_point), "gateway_mac": identity if not mode_match else "",
@@ -380,7 +385,8 @@ def run(args):
                 if not 1 <= args.interval <= 1440 or not 1 <= args.missing <= 10:
                     raise RuntimeError("Enter an interval of 1–1440 minutes and a missing threshold of 1–10 scans.")
                 settings = {"enabled": True, "scope": scope["id"], "interval": args.interval,
-                            "missing_after": args.missing}
+                            "missing_after": args.missing, "interface": scope["interface"],
+                            "network": scope["network"]}
                 if scope["id"] != data["settings"]["scope"] or args.missing != data["settings"]["missing_after"]:
                     data["monitor"] = None
                 data["settings"] = settings

@@ -19,3 +19,5 @@ jobs:
           for script in install.sh libexec/arp.sh libexec/update.sh; do
             bash -n "$script"
           done
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends arp-scan cron iw
+      - run: bash tests/linux-inventory.sh
