@@ -12,7 +12,7 @@ $url = static fn (string $name): string => $route . '?tab=' . $name;
 $stamp = static fn (int $at): string => gmdate('Y-m-d H:i', $at) . ' UTC';
 $networkLabel = static fn (array $scope): string =>
     $scope['interface'] . ' · ' . $scope['label'] . ' · ' . $scope['network'] . ' (local ' . $scope['address'] . ')';
-$tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Reports', 'about' => 'About'];
+$tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Reports', 'settings' => 'Settings', 'about' => 'About'];
 ?>
 <section class="card shadow" aria-labelledby="network-scanner-title">
   <div class="card-header page-card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
@@ -63,7 +63,11 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
         </form>
 
       <?php elseif ($data !== null && $tab === 'scan'): ?>
-        <?php $scan = $data['manual']; ?>
+        <?php
+        $scan = $data['manual'];
+        $job = $scan['job'] ?? null;
+        $pending = $job !== null && in_array($job['state'], ['queued', 'running'], true);
+        ?>
         <?php if (!$data['scopes']): ?>
           <p>No active network interface with a private IPv4 address was found.</p>
         <?php else: ?>
@@ -88,6 +92,47 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
         <?php if ($scan !== null): ?>
           <h2 class="h6">Last manual scan</h2>
           <p><?= $escape($networkLabel($scan['scope'])) ?> · <?= $escape($stamp($scan['at'])) ?></p>
+          <?php if ($pending): ?>
+            <div class="alert alert-info" role="status" id="network-scanner-progress"
+                 data-job="<?= $escape($job['id']) ?>" data-url="<?= $escape($url('scan')) ?>">
+              Background TCP check in progress. <span><?= $escape($job['done']) ?> of <?= $escape($job['total']) ?> addresses processed.</span>
+            </div>
+            <script>
+              (() => {
+                const progress = document.getElementById('network-scanner-progress');
+                const status = progress.querySelector('span');
+                async function poll() {
+                  try {
+                    const response = await fetch(progress.dataset.url + '&port_status=1', {cache: 'no-store'});
+                    if (response.ok) {
+                      const documentText = await response.text();
+                      const page = new DOMParser().parseFromString(documentText, 'text/html');
+                      const payload = page.getElementById('network-scanner-job-status');
+                      if (payload) {
+                        const {job} = JSON.parse(payload.content.textContent);
+                        if (!job || job.id !== progress.dataset.job || !['queued', 'running'].includes(job.state)) {
+                          window.location.replace(progress.dataset.url);
+                          return;
+                        }
+                        status.textContent = job.done + ' of ' + job.total + ' addresses processed.';
+                      }
+                    }
+                  } catch {
+                    // A temporary connection failure does not interrupt the worker.
+                  }
+                  window.setTimeout(poll, 3000);
+                }
+                window.setTimeout(poll, 3000);
+              })();
+            </script>
+          <?php elseif ($job !== null && $job['state'] === 'complete'): ?>
+            <p class="alert alert-success" role="status">
+              Background TCP check finished. <?= $escape($job['total'] - $job['skipped']) ?> addresses checked.
+              <?php if ($job['skipped']): ?><?= $escape($job['skipped']) ?> skipped.<?php endif; ?>
+            </p>
+          <?php elseif ($job !== null && $job['state'] === 'failed'): ?>
+            <p class="alert alert-warning" role="status">Background TCP check stopped. <?= $escape($job['message']) ?></p>
+          <?php endif; ?>
           <?php if (!$scan['devices']): ?>
             <p>No devices responded on this network.</p>
           <?php else: ?>
@@ -126,18 +171,24 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
                       </td>
                       <td>
                         <?php foreach ($device['ips'] as $address): ?>
-                          <?php $ports = $device['checks'][$address] ?? null; ?>
+                          <?php
+                          $ports = $device['checks'][$address] ?? null;
+                          $portError = $device['check_errors'][$address] ?? null;
+                          ?>
                           <div class="mb-1">
                             <?php if ($ports !== null): ?>
                               <?php if ($ports): ?>
                                 <?php foreach ($ports as $port): ?>
-                                  <span class="badge bg-secondary"><?= $escape($port['port'] . ' · ' . $port['service']) ?></span>
+                                  <span class="badge bg-secondary"><?= $escape($port['port'] . ($port['service'] !== '' ? ' · ' . $port['service'] : '')) ?></span>
                                 <?php endforeach; ?>
                               <?php else: ?>
-                                <span class="text-muted">No tested ports responded.</span>
+                                <span class="text-muted">No selected TCP ports were open.</span>
                               <?php endif; ?>
                             <?php endif; ?>
-                            <?php if ($canChange): ?>
+                            <?php if ($portError !== null): ?>
+                              <p class="small text-warning mb-1"><?= $escape($portError) ?></p>
+                            <?php endif; ?>
+                            <?php if ($canChange && !$pending): ?>
                               <form action="<?= $escape($url('scan')) ?>" method="post">
                                 <?= CSRF::hiddenField() ?>
                                 <input type="hidden" name="scope" value="<?= $escape($scan['scope']['id']) ?>">
@@ -244,7 +295,47 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
           </details>
         <?php endif; ?>
 
+      <?php elseif ($data !== null && $tab === 'settings'): ?>
+        <?php $preferences = $data['preferences']; ?>
+        <form action="<?= $escape($url('settings')) ?>" method="post">
+          <?= CSRF::hiddenField() ?>
+          <fieldset<?= $canChange ? '' : ' disabled' ?>>
+            <div class="mb-3">
+              <label class="form-label" for="ns-report-limit">Reports to keep</label>
+              <input class="form-control" id="ns-report-limit" name="report_limit" type="number" min="1"
+                     max="<?= $escape($data['max_reports']) ?>" value="<?= $escape($preferences['report_limit']) ?>" required>
+              <div class="form-text">The oldest reports are deleted when the limit is reached or lowered.</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="ns-tcp-ports">TCP ports to check</label>
+              <input class="form-control" id="ns-tcp-ports" name="tcp_ports" maxlength="512"
+                     value="<?= $escape(implode(', ', $preferences['ports'])) ?>" required>
+              <div class="form-text">Enter up to <?= $escape($data['max_ports']) ?> port numbers separated by commas or spaces.</div>
+            </div>
+            <div class="form-check mb-3">
+              <input class="form-check-input" id="ns-background" name="background" type="checkbox" value="1"
+                     <?= $preferences['background'] ? 'checked' : '' ?>>
+              <label class="form-check-label" for="ns-background">Check selected TCP ports in the background</label>
+              <div class="form-text">After a manual scan, check the selected ports on each detected IPv4 address.</div>
+            </div>
+            <button type="submit" name="operation" value="save" class="btn btn-primary">Save settings</button>
+          </fieldset>
+        </form>
+
       <?php elseif ($data !== null && $tab === 'reports'): ?>
+        <?php if ($data['reports'] && $canChange): ?>
+          <details class="mb-3">
+            <summary>Clear reports</summary>
+            <form action="<?= $escape($url('reports')) ?>" method="post" class="mt-2">
+              <?= CSRF::hiddenField() ?>
+              <div class="form-check mb-2">
+                <input class="form-check-input" id="ns-confirm-clear" name="confirm_clear" type="checkbox" value="1" required>
+                <label class="form-check-label" for="ns-confirm-clear">Permanently delete all saved reports.</label>
+              </div>
+              <button type="submit" name="operation" value="clear" class="btn btn-outline-danger">Clear reports</button>
+            </form>
+          </details>
+        <?php endif; ?>
         <?php if (!$data['reports']): ?>
           <p>Reports will appear after the first successful monitoring scan.</p>
         <?php else: ?>

@@ -58,4 +58,24 @@ assert state["manual"]["devices"][0]["checks"]["192.168.244.2"] == [{"port": 808
 report, = state["reports"]
 assert report["baseline"] and report["count"] == 1, report
 '
-echo 'Linux installation, interface discovery, TCP check, and monitoring baseline passed.'
+run_worker preferences --report-limit 7 --ports '8080,9999' --background
+run_worker scan "$network"
+for attempt in {1..20}; do
+    job_state=$(run_worker job | python3 -c 'import json, sys; print(json.load(sys.stdin)["job"]["state"])')
+    if [[ $job_state == complete ]]; then break; fi
+    if [[ $job_state == failed || $attempt -eq 20 ]]; then run_worker job; exit 1; fi
+    sleep 1
+done
+run_worker status | python3 -c '
+import json, sys
+state = json.load(sys.stdin)
+assert state["manual"]["job"]["ports"] == [8080, 9999]
+assert state["manual"]["devices"][0]["checks"]["192.168.244.2"] == [{"port": 8080, "service": "HTTP alternate"}]
+'
+run_worker clear-reports
+run_worker status | python3 -c '
+import json, sys
+state = json.load(sys.stdin)
+assert state["reports"] == [] and state["monitor"]["known"] and state["settings"]["enabled"]
+'
+echo 'Linux installation, inventory, TCP checks, monitoring, and report clearing passed.'

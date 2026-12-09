@@ -39,8 +39,21 @@ final class NetworkScanner implements PluginInterface
         $canChange = $canView && !RASPI_MONITOR_ENABLED
             && (!method_exists($auth, 'isNonPrivileged') || !$auth->isNonPrivileged());
         $tab = $_GET['tab'] ?? 'scan';
-        if (!in_array($tab, ['scan', 'monitoring', 'reports', 'about'], true)) {
+        if (!in_array($tab, ['scan', 'monitoring', 'reports', 'settings', 'about'], true)) {
             $tab = 'scan';
+        }
+        if ($tab === 'scan' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['port_status'])) {
+            if ($canView) {
+                try {
+                    $job = self::worker(['job']);
+                    echo '<template id="network-scanner-job-status">',
+                        htmlspecialchars(json_encode($job, JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8'),
+                        '</template>';
+                } catch (RuntimeException) {
+                    http_response_code(503);
+                }
+            }
+            return true;
         }
         $data = null;
         $notice = null;
@@ -106,6 +119,21 @@ final class NetworkScanner implements PluginInterface
 
     private static function formArguments(string $tab, mixed $operation): array
     {
+        if ($tab === 'reports' && $operation === 'clear') {
+            if (($_POST['confirm_clear'] ?? null) !== '1') {
+                throw new RuntimeException('Confirm that you want to delete the saved reports.');
+            }
+            return ['clear-reports'];
+        }
+        if ($tab === 'settings' && $operation === 'save') {
+            $arguments = ['preferences',
+                '--report-limit=' . self::field('report_limit', '/\A[0-9]{1,3}\z/'),
+                '--ports=' . self::field('tcp_ports', '/\A[0-9,\s]{1,512}\z/')];
+            if (($_POST['background'] ?? null) === '1') {
+                $arguments[] = '--background';
+            }
+            return $arguments;
+        }
         if ($tab === 'monitoring' && $operation === 'disable') {
             return ['settings'];
         }

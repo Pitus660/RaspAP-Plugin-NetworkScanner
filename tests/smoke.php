@@ -80,5 +80,18 @@ namespace {
     ]);
     check(str_contains($scan, '&lt;script&gt;'), 'Device hostname was not HTML-escaped.');
     check(str_contains($scan, 'wlan1') && str_contains($scan, 'Check 192.168.1.2'), 'Missing interface or port action.');
+    $settings = $plugin->renderTemplate('main', $payload + [
+        'tab' => 'settings',
+        'data' => ['preferences' => ['report_limit' => 30, 'ports' => [22, 8080], 'background' => true],
+            'max_reports' => 300, 'max_ports' => 64],
+    ]);
+    check(str_contains($settings, 'value="30"') && str_contains($settings, 'value="22, 8080"'), 'Missing saved preferences.');
+    check(str_contains($settings, 'Check selected TCP ports in the background'), 'Missing background option.');
+    $reports = $plugin->renderTemplate('main', $payload + [
+        'tab' => 'reports',
+        'data' => ['reports' => [['at' => 100, 'interface' => 'wlan1', 'network' => '192.168.1.0/24',
+            'count' => 1, 'baseline' => true]]],
+    ]);
+    check(str_contains($reports, 'confirm_clear') && str_contains($reports, 'csrf_token'), 'Missing clear confirmation.');
     echo "PHP smoke checks passed.\n";
 }
