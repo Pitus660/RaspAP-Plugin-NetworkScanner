@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 STATE = Path("/var/lib/raspap-network-scanner")
@@ -35,6 +36,9 @@ TYPES = (
     "Server / NAS", "Router", "IoT", "Unknown",
 )
 DEFAULTS = {"enabled": False, "scope": None, "interval": 15, "missing_after": 2}
+DEFAULT_PREFERENCES = {"report_limit": 30, "ports": sorted(PORTS), "background": False}
+MAX_REPORTS = 300
+MAX_PORTS = 64
 
 
 def command(args, seconds=4, input_text=None, optional=False):
@@ -248,24 +252,33 @@ def probe_port(scope, address, port):
         conn.settimeout(0.65)
         try:
             if conn.connect_ex((address, port)) == 0:
-                return {"port": port, "service": PORTS[port]}
+                return {"port": port, "service": PORTS.get(port, "")}
             return None
         except TimeoutError:
             return None
 
 
-def check_ports(scope, address, mac):
+def check_route(scope, address):
     route = ip_json("-4", "route", "get", address, "from", scope["address"], "oif", scope["interface"])
     if not route or route[0].get("dev") != scope["interface"] or route[0].get("gateway"):
         raise RuntimeError("The device is no longer directly reachable on this interface.")
+
+
+def probe_ports(scope, address, ports):
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = pool.map(lambda port: probe_port(scope, address, port), ports)
+        return [result for result in results if result is not None]
+
+
+def check_ports(scope, address, mac, ports):
+    check_route(scope, address)
     # Recheck the device's MAC before making TCP connections to a saved address.
     current = {device["mac"]: device for device in discover(scope)}
     if mac not in current or address not in current[mac]["ips"]:
         raise RuntimeError("This device or IP address changed. Run a fresh scan.")
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda port: probe_port(scope, address, port), PORTS))
+    results = probe_ports(scope, address, ports)
     settings_scope(scope["id"])
-    return [result for result in results if result is not None]
+    return results
 
 
 def apply_types(data, scope, devices):
@@ -279,16 +292,29 @@ def apply_types(data, scope, devices):
 def read_state():
     try:
         with (STATE / "state.json").open() as source:
-            return json.load(source)
+            data = json.load(source)
     except FileNotFoundError:
-        return {"settings": DEFAULTS.copy(), "manual": None, "monitor": None, "reports": [], "status": None}
+        data = {"settings": DEFAULTS.copy(), "manual": None, "monitor": None, "reports": [], "status": None}
+    data["preferences"] = {**DEFAULT_PREFERENCES, **data.get("preferences", {})}
+    data["reports"] = data["reports"][:data["preferences"]["report_limit"]]
+    return data
+
+
+def parse_ports(raw):
+    parts = re.split(r"[\s,]+", raw.strip())
+    if not all(re.fullmatch(r"[0-9]{1,5}", part) and 1 <= int(part) <= 65535 for part in parts):
+        raise RuntimeError("Enter TCP port numbers from 1 to 65535, separated by commas or spaces.")
+    ports = sorted(set(map(int, parts)))
+    if len(ports) > MAX_PORTS:
+        raise RuntimeError(f"Choose up to {MAX_PORTS} TCP ports.")
+    return ports
 
 
 @contextlib.contextmanager
-def locked_state():
+def locked_state(blocking=False):
     with (STATE / "state.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError as error:
             raise RuntimeError("A scan is already running. Try again shortly.") from error
         data = read_state()
@@ -302,6 +328,101 @@ def locked_state():
                 temporary.replace(STATE / "state.json")
             finally:
                 temporary.unlink(missing_ok=True)
+
+
+
+def background_job(scan):
+    if scan is None:
+        return None
+    job = scan.get("job")
+    return job if job and job["state"] in ("queued", "running") else None
+
+
+def start_background_if_needed():
+    if not background_job(read_state()["manual"]):
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, "-I", str(Path(__file__).resolve()), "background"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, cwd="/", env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
+        )
+    except OSError:
+        # The installed cron entry can pick up the persisted job on the next tick.
+        pass
+
+
+def record_ports(data, scope, device, address, ports):
+    device.setdefault("checks", {})[address] = ports
+    device.get("check_errors", {}).pop(address, None)
+    checked = {row["port"] for result in device["checks"].values() for row in result}
+    device["type"] = classify(device, scope["gateway"], checked)
+    apply_types(data, scope, [device])
+
+
+def background_ports():
+    with (STATE / "background.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+
+        with locked_state(blocking=True) as data:
+            scan = data["manual"]
+            job = background_job(scan)
+            if job is None:
+                return
+            job["state"] = "running"
+            job_id, scope_id = job["id"], scan["scope"]["id"]
+            targets = [
+                (index, row["mac"], address)
+                for index, row in enumerate(scan["devices"])
+                for address in row["ips"]
+            ]
+            ports, done = job["ports"], job["done"]
+
+        identity_checked_at = float("-inf")
+        current = {}
+        for index, mac, address in targets[done:]:
+            live = background_job(read_state()["manual"])
+            if not live or live["id"] != job_id:
+                return
+            try:
+                scope = settings_scope(scope_id)
+                if time.monotonic() - identity_checked_at >= 30:
+                    current = {row["mac"]: row["ips"] for row in discover(scope)}
+                    identity_checked_at = time.monotonic()
+            except (OSError, RuntimeError, ValueError) as error:
+                with locked_state(blocking=True) as data:
+                    job = background_job(data["manual"])
+                    if job and job["id"] == job_id:
+                        job.update(state="failed", message=str(error))
+                return
+
+            error_message = None
+            try:
+                if address not in current.get(mac, ()):
+                    raise RuntimeError("Device no longer detected at this address.")
+                check_route(scope, address)
+                found = probe_ports(scope, address, ports)
+                settings_scope(scope_id)
+            except (OSError, RuntimeError, ValueError) as error:
+                error_message = str(error)
+
+            with locked_state(blocking=True) as data:
+                scan = data["manual"]
+                job = background_job(scan)
+                if job is None or job["id"] != job_id:
+                    return
+                device = scan["devices"][index]
+                if error_message is None:
+                    record_ports(data, scope, device, address, found)
+                else:
+                    device.setdefault("check_errors", {})[address] = error_message
+                    job["skipped"] += 1
+                job["done"] += 1
+                if job["done"] == job["total"]:
+                    job["state"] = "complete"
 
 
 def report_changes(previous, devices, threshold, now):
@@ -357,7 +478,7 @@ def monitor(data, now):
               "count": len(devices), "baseline": prior is None, **changes}
     if prior is None:
         report["new"] = []
-    data["reports"] = [report, *data["reports"]][:60]
+    data["reports"] = [report, *data["reports"]][:data["preferences"]["report_limit"]]
 
 
 def run(args):
@@ -369,7 +490,14 @@ def run(args):
             raise RuntimeError("Invalid network selection.")
         return root_discovery(scope_id)
     if args.action == "status":
-        return {"scopes": list(interface_contexts()), "device_types": TYPES, **read_state()}
+        return {"scopes": list(interface_contexts()), "device_types": TYPES,
+                "max_reports": MAX_REPORTS, "max_ports": MAX_PORTS, **read_state()}
+    if args.action == "job":
+        scan = read_state()["manual"]
+        return {"job": scan.get("job") if scan else None}
+    if args.action == "background":
+        background_ports()
+        return None
     if args.action == "cron" and not monitoring_due(read_state(), int(time.time())):
         return None
 
@@ -377,6 +505,16 @@ def run(args):
         if args.action == "cron":
             monitor(data, int(time.time()))
             return None
+        if args.action == "clear-reports":
+            data["reports"] = []
+            return "Reports cleared."
+        if args.action == "preferences":
+            if not 1 <= args.report_limit <= MAX_REPORTS:
+                raise RuntimeError(f"Keep between 1 and {MAX_REPORTS} reports.")
+            data["preferences"] = {"report_limit": args.report_limit, "ports": parse_ports(args.ports),
+                                   "background": args.background}
+            data["reports"] = data["reports"][:args.report_limit]
+            return "Settings saved."
         if args.action == "settings":
             if args.enabled:
                 scope = settings_scope(args.scope)
@@ -399,8 +537,14 @@ def run(args):
             scope = settings_scope(args.scope)
             devices = discover(scope)
             apply_types(data, scope, devices)
-            data["manual"] = {"at": int(time.time()), "scope": scope, "devices": devices}
-            return f'Discovery completed. {len(data["manual"]["devices"])} device(s) found.'
+            scan = {"at": int(time.time()), "scope": scope, "devices": devices}
+            data["manual"] = scan
+            total = sum(len(device["ips"]) for device in devices)
+            preferences = data["preferences"]
+            if preferences["background"] and total:
+                scan["job"] = {"id": uuid.uuid4().hex, "state": "queued", "ports": preferences["ports"],
+                               "done": 0, "total": total, "skipped": 0}
+            return f"Discovery completed. {len(devices)} device(s) found."
         if args.action == "type":
             scan = data["manual"]
             if not scan or scan["scope"]["id"] != args.scope:
@@ -427,11 +571,10 @@ def run(args):
             device = next((row for row in scan["devices"] if row["mac"] == args.mac and args.address in row["ips"]), None)
             if not device:
                 raise RuntimeError("Select an address from the latest scan.")
-            ports = check_ports(scope, args.address, args.mac)
-            device.setdefault("checks", {})[args.address] = ports
-            checked = {row["port"] for result in device["checks"].values() for row in result}
-            device["type"] = classify(device, scope["gateway"], checked)
-            apply_types(data, scope, [device])
+            if background_job(scan):
+                raise RuntimeError("The background TCP check is still running.")
+            ports = check_ports(scope, args.address, args.mac, data["preferences"]["ports"])
+            record_ports(data, scope, device, args.address, ports)
             return "TCP check completed."
     raise RuntimeError("Unknown action.")
 
@@ -439,7 +582,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
-    for action in ("arp", "status", "cron"):
+    for action in ("arp", "status", "cron", "job", "background", "clear-reports"):
         actions.add_parser(action)
     actions.add_parser("scan").add_argument("scope")
     ports = actions.add_parser("ports")
@@ -449,6 +592,10 @@ def main():
     device_type.add_argument("scope")
     device_type.add_argument("mac")
     device_type.add_argument("type", choices=(*TYPES, ""))
+    preferences = actions.add_parser("preferences")
+    preferences.add_argument("--report-limit", type=int, required=True)
+    preferences.add_argument("--ports", required=True)
+    preferences.add_argument("--background", action="store_true")
     settings = actions.add_parser("settings")
     settings.add_argument("--enabled", action="store_true")
     settings.add_argument("--scope", default="")
@@ -457,6 +604,8 @@ def main():
     args = parser.parse_args()
     try:
         result = run(args)
+        if args.action in ("scan", "cron"):
+            start_background_if_needed()
         if result is not None:
             print(json.dumps(result, ensure_ascii=True))
     except (OSError, RuntimeError, ValueError) as error:

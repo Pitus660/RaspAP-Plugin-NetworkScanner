@@ -1,5 +1,6 @@
 import importlib.util
 import json
+from argparse import Namespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -96,6 +97,46 @@ class ScannerTests(unittest.TestCase):
                     data["manual"] = "incomplete"
                     raise ValueError("failed")
             self.assertEqual(json.loads((Path(directory) / "state.json").read_text())["manual"], "previous")
+
+    def test_existing_reports_use_new_default_and_clear_preserves_monitoring(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(scanner, "STATE", Path(directory)):
+            old = {"settings": dict(scanner.DEFAULTS, enabled=True), "manual": None,
+                   "monitor": {"known": {}}, "reports": list(range(60)), "status": None}
+            (Path(directory) / "state.json").write_text(json.dumps(old))
+            self.assertEqual(scanner.read_state()["reports"], list(range(30)))
+            scanner.run(Namespace(action="preferences", report_limit=7, ports="8080, 22 8080", background=True))
+            saved = scanner.read_state()
+            self.assertEqual(saved["reports"], list(range(7)))
+            self.assertEqual(saved["preferences"], {"report_limit": 7, "ports": [22, 8080], "background": True})
+            scanner.run(Namespace(action="clear-reports"))
+            saved = scanner.read_state()
+            self.assertEqual(saved["reports"], [])
+            self.assertTrue(saved["settings"]["enabled"])
+            self.assertEqual(saved["monitor"], old["monitor"])
+
+    def test_invalid_port_lists(self):
+        for raw in ("", "0", "65536", "1-65535", ",".join(map(str, range(1, 66)))):
+            with self.subTest(raw=raw), self.assertRaises(RuntimeError):
+                scanner.parse_ports(raw)
+
+    def test_background_records_only_live_addresses_and_uses_queued_ports(self):
+        scope = dict(SCOPE, gateway="")
+        absent = dict(DEVICE, mac="00:11:22:33:44:66", ips=["192.168.8.3"])
+        with tempfile.TemporaryDirectory() as directory, patch.object(scanner, "STATE", Path(directory)):
+            scanner.run(Namespace(action="preferences", report_limit=30, ports="8096", background=True))
+            with patch.object(scanner, "settings_scope", return_value=scope), patch.object(
+                scanner, "discover", side_effect=[[dict(DEVICE), absent], [dict(DEVICE)]]
+            ), patch.object(scanner, "check_route"), patch.object(
+                scanner, "probe_ports", return_value=[{"port": 8096, "service": "Jellyfin / Emby"}]
+            ) as probe:
+                scanner.run(Namespace(action="scan", scope=scope["id"]))
+                scanner.run(Namespace(action="preferences", report_limit=30, ports="443", background=True))
+                scanner.background_ports()
+                probe.assert_called_once_with(scope, DEVICE["ips"][0], [8096])
+            scan = scanner.read_state()["manual"]
+            self.assertEqual((scan["job"]["state"], scan["job"]["done"], scan["job"]["skipped"]), ("complete", 2, 1))
+            self.assertEqual(scan["devices"][0]["type"], "Server / NAS")
+            self.assertIn(absent["ips"][0], scan["devices"][1]["check_errors"])
 
     def test_wired_gateway_change_blocks_full_discovery(self):
         scope = dict(SCOPE, interface="eth0", address="192.168.8.4", gateway="192.168.8.1",

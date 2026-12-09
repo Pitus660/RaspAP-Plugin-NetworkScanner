@@ -1,6 +1,6 @@
 {
   "name": "Network Scanner",
-  "version": "v1.0.0",
+  "version": "v1.1.0",
   "description": "Discover local devices, check common TCP ports, and review scheduled device changes.",
   "author": "Network Scanner contributors",
   "plugin_uri": "https://github.com/Pitus660/RaspAP-Plugin-NetworkScanner",

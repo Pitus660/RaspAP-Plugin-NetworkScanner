@@ -6,7 +6,8 @@ Discover devices on a selected local network from the RaspAP sidebar. Use **Scan
 | --- | --- |
 | **Scan** | Select a network adapter, discover IPv4 devices, and see IP addresses, MAC addresses, vendor, DHCP hostname when available, and suggested device type. Edit the type or check common TCP ports on a discovered address. |
 | **Monitoring** | Choose an adapter and set the scan interval from 1 to 1,440 minutes. The default interval is 15 minutes. See when each device was last observed. By default, two successful scans without a response mark a device missing. |
-| **Reports** | Review the last 60 successful monitoring scans. The first establishes a baseline. Later reports show which devices are new, missing, or back. |
+| **Reports** | Review or clear the saved monitoring reports. The first establishes a baseline. Later reports show which devices are new, missing, or back. |
+| **Settings** | Set report retention, choose the TCP ports to check, and enable background TCP checks. |
 | **About** | See the installed and repository versions, open the GitHub project, and install a newer version from the RaspAP UI. |
 
 ## Install
@@ -28,13 +29,17 @@ If RaspAP uses a different web root, run `sudo bash install.sh --webroot /path/t
 
 Inventory is limited to directly attached private IPv4 LANs. On larger networks the scanner covers the /24 containing the router address. It uses ARP and includes directly associated hotspot clients even when they have no discoverable IPv4 address. DHCP names come from the local dnsmasq leases on the hotspot. A device can be hidden by client isolation or proxying, and a private or rotating MAC can affect the vendor and device identity.
 
-Click **Check** next to a discovered IPv4 address to test a fixed list of common TCP ports. The check is bound to the selected interface and reports ports reachable from the RaspAP host. A service label is based on the TCP port number. The tool does not verify the software or version behind a port. Use **Edit type** to override a suggested type for that MAC address and network.
+Choose the TCP ports in **Settings**. Click **Check** next to a discovered IPv4 address to test the selected ports. The default list covers common local services. The check is bound to the selected interface and reports ports reachable from the RaspAP host. A service label is based on the TCP port number. The tool does not verify the software or version behind a port. Use **Edit type** to override a suggested type for that MAC address and network.
+
+Turn on **Check selected TCP ports in the background** to apply your list automatically after a manual scan, on each IPv4 address found on the chosen interface. Results appear in **Scan** when the checks finish. You can close the page while they run and return later to review the results. The background check uses the port list saved at the start of the scan. Configure up to 64 distinct port numbers.
 
 ## Schedule monitoring
 
 Select a network in **Monitoring**, set the interval and missing-device threshold, and enable monitoring. A cron entry checks the schedule once a minute. It runs device discovery only when due and only on the saved network. If the interface disappears or the network identity changes, monitoring pauses and resumes once the saved network returns. Wi-Fi uplinks use the access point's BSSID. A roam to a different BSSID can pause monitoring. Ethernet monitoring requires a known gateway MAC.
 
-A missed observation is different from a confirmed disconnect. Devices that sleep, change MACs, or stop replying can appear missing. Failed scans do not increment the missing count. The scheduled job checks device presence only. Use **Scan** to check TCP ports by hand.
+A missed observation is different from a confirmed disconnect. Devices that sleep, change MACs, or stop replying can appear missing. Failed scans do not increment the missing count. The scheduled job checks device presence. Use **Scan** to check TCP ports.
+
+**Reports** keeps the last 30 successful scans by default. Change the limit under **Settings** (1–300). Use **Clear reports** to delete the saved reports while keeping the monitoring baseline and schedule.
 
 Settings, manual results, and reports are stored on the router in `/var/lib/raspap-network-scanner`. Device information stays on the router. Discovery and reports work offline. The **About** version check and updater need access to GitHub.
 
