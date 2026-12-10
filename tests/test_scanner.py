@@ -138,30 +138,65 @@ class ScannerTests(unittest.TestCase):
             self.assertEqual(scan["devices"][0]["type"], "Server / NAS")
             self.assertIn(absent["ips"][0], scan["devices"][1]["check_errors"])
 
-    def test_wifi_connection_scans_only_approved_uplink_once_per_connection(self):
-        wifi = dict(SCOPE, wifi_uplink=True, ssid="Home", bssid="00:11:22:33:44:55")
-        other = dict(wifi, id="other", bssid="00:11:22:33:44:66")
-        wired = dict(wifi, id="wired", wifi_uplink=False)
+    def test_wifi_connection_reports_for_unseen_networks_without_approval(self):
+        wifi = dict(SCOPE, ssid="Home", bssid="00:11:22:33:44:55", gateway="192.168.8.1")
+        other = dict(wifi, id="other", ssid="Other network", bssid="00:11:22:33:44:66")
         with tempfile.TemporaryDirectory() as directory, patch.object(scanner, "STATE", Path(directory)):
-            with patch.object(scanner, "settings_scope", return_value=wired):
-                with self.assertRaisesRegex(RuntimeError, "active Wi-Fi"):
-                    scanner.run(Namespace(action="wifi-join", operation="approve", scope="wired"))
-            with patch.object(scanner, "settings_scope", return_value=wifi):
-                scanner.run(Namespace(action="wifi-join", operation="approve", scope=wifi["id"]))
-            scanner.run(Namespace(action="wifi-join", operation="enable"))
             with scanner.locked_state() as data:
                 data["manual"] = {"job": {"id": "in-progress"}}
+                data["wifi_join"]["approved"] = {}
+            scanner.run(Namespace(action="wifi-join", operation="enable"))
             with patch.object(scanner, "interface_contexts", side_effect=[
-                [other, wired], [other, wifi], [wifi], [other], [wifi],
-            ]), patch.object(scanner, "discover", return_value=[DEVICE]) as discover:
+                [wifi], [wifi], [other], [other], [wifi],
+            ]) as contexts, patch.object(scanner, "wifi_neighbors", return_value=[DEVICE]) as neighbors, patch.object(
+                scanner, "discover"
+            ) as discover:
                 for _ in range(5):
                     scanner.run(Namespace(action="cron"))
-            discover.assert_called_with(wifi)
-            self.assertEqual(discover.call_count, 2)
+            discover.assert_not_called()
+            self.assertEqual(neighbors.call_count, 3)
+            contexts.assert_called_with(passive_wifi=True)
             result = scanner.read_state()
             self.assertEqual(result["manual"]["job"]["id"], "in-progress")
-            self.assertEqual([report["kind"] for report in result["reports"]], ["wifi_join", "wifi_join"])
+            self.assertNotIn("approved", result["wifi_join"])
+            self.assertEqual([report["ssid"] for report in result["reports"]], ["Home", "Other network", "Home"])
+            self.assertTrue(all(report["passive"] for report in result["reports"]))
             self.assertEqual(result["reports"][0]["devices"], [DEVICE])
+
+    def test_passive_wifi_neighbors_ignore_stale_self_and_other_subnet_entries(self):
+        scope = dict(SCOPE, address="192.168.8.4", gateway="192.168.8.1",
+                     ssid="Home", bssid="00:11:22:33:44:55")
+        mac = "00:11:22:33:44:99"
+        rows = [
+            {"dst": "192.168.8.1", "lladdr": mac, "state": ["REACHABLE"]},
+            {"dst": "192.168.8.4", "lladdr": mac, "state": ["REACHABLE"]},
+            {"dst": "192.168.8.7", "lladdr": mac, "state": ["STALE"]},
+            {"dst": "192.168.1.1", "lladdr": mac, "state": ["REACHABLE"]},
+        ]
+        with patch.object(scanner, "ip_json", return_value=rows) as ip, patch.object(
+            scanner, "wifi_peer", return_value=(scope["bssid"], scope["ssid"])
+        ):
+            devices = scanner.wifi_neighbors(scope)
+            ip.assert_called_once_with("-4", "neigh", "show", "dev", scope["interface"], "nud", "reachable")
+        self.assertEqual(len(devices), 1)
+        self.assertEqual(devices[0]["ips"], ["192.168.8.1"])
+        self.assertEqual(devices[0]["type"], "Router")
+
+    def test_passive_wifi_scope_works_outside_manual_scan_ranges(self):
+        def net_info(*args):
+            if args == ("-4", "route", "show", "default"):
+                return [{"dev": "wlan1", "gateway": "100.72.0.1"}]
+            return [{"ifname": "wlan1", "ifindex": 4, "link_type": "ether",
+                     "address": "02:22:33:44:55:66", "flags": ["UP", "LOWER_UP"],
+                     "addr_info": [{"family": "inet", "local": "100.72.0.2", "prefixlen": 24}]}]
+
+        with patch.object(scanner, "ip_json", side_effect=net_info), patch.object(
+            scanner, "command", side_effect=["\ttype managed\n", "Connected to 00:11:22:33:44:55\n\tSSID: Office",
+                                            "\ttype managed\n", "Connected to 00:11:22:33:44:55\n\tSSID: Office"]
+        ):
+            self.assertEqual(list(scanner.interface_contexts()), [])
+            scope, = scanner.interface_contexts(passive_wifi=True)
+        self.assertEqual((scope["ssid"], scope["network"], scope["gateway"]), ("Office", "100.72.0.0/24", "100.72.0.1"))
 
     def test_wired_gateway_change_blocks_full_discovery(self):
         scope = dict(SCOPE, interface="eth0", address="192.168.8.4", gateway="192.168.8.1",

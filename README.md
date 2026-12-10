@@ -35,11 +35,11 @@ Turn on **Check selected TCP ports in the background** to apply your list automa
 
 ## Scan when Wi-Fi connects
 
-Open **Settings → Wi-Fi connection scans** and select **Enable Wi-Fi connection scans**. While connected to a Wi-Fi uplink you have permission to scan, select it under **Connected Wi-Fi uplink to approve** and select **Approve Wi-Fi**.
+Open **Settings → Wi-Fi connection scans** and select **Enable Wi-Fi connection scans**. This single setting applies to every Wi-Fi uplink the router connects to.
 
-The existing cron job checks for connections every minute. It runs one device discovery when it first sees an approved uplink and again after detecting a disconnect and reconnection. Approval is tied to the adapter, access point BSSID, and subnet. A different access point using the same Wi-Fi name needs its own approval. A reconnect that begins and ends between cron checks may go unnoticed.
+Once a minute, the cron job looks for newly connected Wi-Fi uplinks with IPv4 addresses. On a new connection, it records the SSID, BSSID, subnet, gateway when available, and devices already observed by the router. A change of access point or subnet can create a new report. A disconnect and reconnect between cron checks may go unnoticed.
 
-The automatic scan inventories local IPv4 devices and records the result in **Reports**. The manual scan and its background TCP checks are available independently in **Scan**.
+The automatic report reads the local Linux neighbor table and sends no discovery or port probes. Devices that the router has not recently communicated with may be absent from **Reports**. Active discovery and optional TCP checks are available from **Scan** on networks you administer or have permission to scan.
 
 ## Schedule monitoring
 

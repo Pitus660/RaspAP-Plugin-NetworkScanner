@@ -199,25 +199,10 @@ if (!empty($fragment)) {
             </fieldset>
           </form>
         <?php endif; ?>
-        <?php
-        $join = $data['wifi_join'] ?? null;
-        $canApprove = false;
-        foreach ($data['scopes'] as $scope) {
-            if (!empty($scope['wifi_uplink']) && !isset($join['approved'][$scope['id']])) {
-                $canApprove = true;
-                break;
-            }
-        }
-        ?>
-        <?php if (!empty($join['enabled']) && $canApprove): ?>
-          <p>Connected to a Wi-Fi uplink awaiting approval for connection scans.
-            <a href="<?= $escape($url('settings')) ?>">Review in Settings</a>.
-          </p>
-        <?php endif; ?>
         <?php foreach ($data['reports'] ?? [] as $report): ?>
           <?php if (($report['kind'] ?? '') !== 'wifi_join') continue; ?>
           <p>Last Wi-Fi connection scan on <strong><?= $escape($report['ssid'] ?: $report['bssid']) ?></strong>
-            found <?= $escape($report['count']) ?> devices at <?= $escape($stamp($report['at'])) ?>.
+            recorded <?= $escape($report['count']) ?> devices at <?= $escape($stamp($report['at'])) ?>.
             <a href="<?= $escape($url('reports')) ?>">View report</a>.
           </p>
           <?php break; ?>
@@ -383,14 +368,10 @@ if (!empty($fragment)) {
           </fieldset>
         </form>
 
-        <?php
-        $join = $data['wifi_join'] ?? ['enabled' => false, 'approved' => [], 'error' => null];
-        $newUplinks = array_filter($data['scopes'] ?? [], static fn (array $scope): bool =>
-            !empty($scope['wifi_uplink']) && !isset($join['approved'][$scope['id']]));
-        ?>
+        <?php $join = $data['wifi_join'] ?? ['enabled' => false, 'error' => null]; ?>
         <section class="mt-4" aria-labelledby="ns-wifi-join">
           <h2 class="h6" id="ns-wifi-join">Wi-Fi connection scans</h2>
-          <p>Discover devices when the router connects to an approved Wi-Fi uplink. Results appear in Reports.</p>
+          <p>Automatically record the network and devices observed by the router each time it connects to a different Wi-Fi uplink. Results appear in Reports.</p>
           <?php if ($join['error'] !== null && $join['enabled']): ?>
             <p class="alert alert-warning">Wi-Fi connection scan failed. <?= $escape($join['error']) ?></p>
           <?php endif; ?>
@@ -402,43 +383,6 @@ if (!empty($fragment)) {
                 <?= $join['enabled'] ? 'Disable Wi-Fi connection scans' : 'Enable Wi-Fi connection scans' ?>
               </button>
             </form>
-            <?php if ($newUplinks): ?>
-              <form action="<?= $escape($url('settings')) ?>" method="post" class="mb-3">
-                <?= CSRF::hiddenField() ?>
-                <label class="form-label" for="ns-wifi-approve">Connected Wi-Fi uplink to approve</label>
-                <select class="form-select mb-2" id="ns-wifi-approve" name="scope" required>
-                  <option value="">Select a Wi-Fi uplink</option>
-                  <?php foreach ($newUplinks as $scope): ?>
-                    <option value="<?= $escape($scope['id']) ?>"><?= $escape($networkLabel($scope) . ' · ' . $scope['bssid']) ?></option>
-                  <?php endforeach; ?>
-                </select>
-                <div class="form-check mb-2">
-                  <input class="form-check-input" id="ns-wifi-permission" type="checkbox" name="authorized_network" value="1" required>
-                  <label class="form-check-label" for="ns-wifi-permission">I have permission to scan this Wi-Fi network when connected.</label>
-                </div>
-                <button type="submit" class="btn btn-primary" name="operation" value="wifi-approve">Approve Wi-Fi</button>
-              </form>
-            <?php endif; ?>
-          <?php endif; ?>
-          <?php if ($join['approved']): ?>
-            <h3 class="h6">Approved Wi-Fi networks</h3>
-            <ul class="list-unstyled mb-0">
-              <?php foreach ($join['approved'] as $id => $approved): ?>
-                <li class="d-flex flex-wrap gap-2 align-items-center mb-2">
-                  <span><?= $escape(($approved['ssid'] ?: 'Hidden SSID') . ' · ' . $approved['bssid']
-                      . ' · ' . $approved['interface'] . ' · ' . $approved['network']) ?></span>
-                  <?php if ($canChange): ?>
-                    <form action="<?= $escape($url('settings')) ?>" method="post">
-                      <?= CSRF::hiddenField() ?>
-                      <input type="hidden" name="scope" value="<?= $escape($id) ?>">
-                      <button type="submit" class="btn btn-sm btn-outline-secondary" name="operation" value="wifi-remove">Remove</button>
-                    </form>
-                  <?php endif; ?>
-                </li>
-              <?php endforeach; ?>
-            </ul>
-          <?php elseif (!$newUplinks): ?>
-            <p class="mb-0">Connect to a Wi-Fi uplink to approve it here.</p>
           <?php endif; ?>
         </section>
 
@@ -472,8 +416,13 @@ if (!empty($fragment)) {
                       <?php if (($report['kind'] ?? '') === 'wifi_join'): ?>
                         <details>
                           <summary>Wi-Fi connection scan · <?= $escape($report['ssid'] ?: $report['bssid']) ?></summary>
+                          <?php if (!empty($report['passive'])): ?>
+                            <p class="mb-1">Passive inventory of the devices already observed by the router.
+                              <?php if (!empty($report['gateway'])): ?> Gateway <?= $escape($report['gateway']) ?>.<?php endif; ?>
+                            </p>
+                          <?php endif; ?>
                           <?php if (!$report['devices']): ?>
-                            <p class="mb-0">No devices detected.</p>
+                            <p class="mb-0">No devices observed at the time of this report.</p>
                           <?php else: ?>
                             <ul class="mb-0">
                               <?php foreach ($report['devices'] as $device): ?>

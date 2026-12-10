@@ -64,7 +64,16 @@ def ip_json(*args):
     return json.loads(command([IP, "-j", *args]))
 
 
-def interface_contexts():
+def wifi_peer(name):
+    link = command([IW, "dev", name, "link"], optional=True)
+    bssid = re.search(r"^Connected to (" + MAC.pattern + r")\b", link, re.MULTILINE)
+    ssid = re.search(r"^[ \t]*SSID: (.*)$", link, re.MULTILINE)
+    if not bssid:
+        return None
+    return bssid[1].lower(), ssid[1][:64] if ssid else ""
+
+
+def interface_contexts(passive_wifi=False):
     """Scope candidates use the actual LAN subnet, never input CIDRs."""
     routes = ip_json("-4", "route", "show", "default")
     listed = set()
@@ -81,18 +90,17 @@ def interface_contexts():
         mode_match = re.search(r"^\s*type (\S+)$", info, re.MULTILINE)
         managed = mode_match and mode_match[1] == "managed"
         access_point = mode_match and mode_match[1] == "AP"
+        if passive_wifi and not managed:
+            continue
         anchor = ""
         ssid = ""
         label = "Ethernet / bridge"
         if managed:
             label = "Wi-Fi uplink"
-            peer = command([IW, "dev", name, "link"], optional=True)
-            match = re.search(r"^Connected to (" + MAC.pattern + r")\b", peer, re.MULTILINE)
-            if not match:
+            peer = wifi_peer(name)
+            if peer is None:
                 continue
-            anchor = match[1].lower()
-            ssid_match = re.search(r"^\s*SSID: (.*)$", peer, re.MULTILINE)
-            ssid = ssid_match[1][:64] if ssid_match else ""
+            anchor, ssid = peer
         elif access_point:
             label = "Wi-Fi hotspot"
             anchor = link.get("address", "").lower()
@@ -103,11 +111,11 @@ def interface_contexts():
             if address.get("family") != "inet":
                 continue
             local = ipaddress.IPv4Interface(f'{address["local"]}/{address["prefixlen"]}')
-            if not any(local.network.subnet_of(network) for network in LAN_RANGES):
+            if not passive_wifi and not any(local.network.subnet_of(network) for network in LAN_RANGES):
                 continue
             # Keep probes bounded even when the attached LAN has a broader prefix.
             network = local.network
-            if network.prefixlen < 24:
+            if not passive_wifi and network.prefixlen < 24:
                 network = ipaddress.IPv4Interface(f"{local.ip}/24").network
             gateway = next((route["gateway"] for route in routes
                             if route.get("dev") == name and route.get("gateway")
@@ -122,6 +130,8 @@ def interface_contexts():
                 name, link.get("address", ""), label,
                 str(local.network), str(network), gateway, identity,
             ]
+            if passive_wifi:
+                fingerprint = ["passive-wifi", name, anchor, ssid, str(network)]
             scope_id = hashlib.sha256(json.dumps(fingerprint).encode()).hexdigest()
             if scope_id in listed:
                 continue
@@ -300,7 +310,8 @@ def read_state():
     except FileNotFoundError:
         data = {"settings": DEFAULTS.copy(), "manual": None, "monitor": None, "reports": [], "status": None}
     data["preferences"] = {**DEFAULT_PREFERENCES, **data.get("preferences", {})}
-    data.setdefault("wifi_join", {"enabled": False, "approved": {}, "seen": [], "error": None})
+    join = data.setdefault("wifi_join", {"enabled": False, "seen": [], "error": None})
+    join.pop("approved", None)
     data["reports"] = data["reports"][:data["preferences"]["report_limit"]]
     return data
 
@@ -469,34 +480,63 @@ def save_report(data, report):
     data["reports"] = [report, *data["reports"]][:data["preferences"]["report_limit"]]
 
 
+def wifi_neighbors(scope):
+    """Read the kernel neighbor table for the connected Wi-Fi interface."""
+    name = scope["interface"]
+    entries = ip_json("-4", "neigh", "show", "dev", name, "nud", "reachable")
+    if wifi_peer(name) != (scope["bssid"], scope["ssid"]):
+        raise RuntimeError("The Wi-Fi connection changed while reading observed devices.")
+    network = ipaddress.IPv4Network(scope["network"])
+    devices = {}
+    for entry in entries:
+        address = entry.get("dst", "")
+        mac = entry.get("lladdr", "").lower()
+        if "REACHABLE" not in entry.get("state", []) or not MAC.fullmatch(mac):
+            continue
+        try:
+            ip = ipaddress.IPv4Address(address)
+        except ValueError:
+            continue
+        if ip not in network or address == scope["address"] or ip.is_multicast:
+            continue
+        device = devices.setdefault(mac, {"mac": mac, "ips": [], "name": "", "vendor": ""})
+        device["ips"].append(address)
+    for device in devices.values():
+        device["ips"] = sorted(set(device["ips"]), key=ipaddress.IPv4Address)
+        device["type"] = classify(device, scope["gateway"])
+    return list(devices.values())
+
+
 def scan_joined_wifi(data, now):
     join = data["wifi_join"]
-    if not join["enabled"] or not join["approved"]:
+    if not join["enabled"]:
         return
     try:
-        scopes = {scope["id"]: scope for scope in interface_contexts()
-                  if scope["wifi_uplink"] and scope["id"] in join["approved"]}
-        seen = set(join["seen"]).intersection(scopes)
-        join["seen"] = sorted(seen)
-        scope = next((scope for scope_id, scope in scopes.items() if scope_id not in seen), None)
-        if scope is None:
-            join["error"] = None
-            return
-        devices = discover(scope)
+        scopes = list(interface_contexts(passive_wifi=True))
     except (OSError, RuntimeError, ValueError) as error:
         join["error"] = str(error)
         return
-    apply_types(data, scope, devices)
-    join["seen"].append(scope["id"])
+    seen = set(join["seen"]).intersection(scope["id"] for scope in scopes)
     join["error"] = None
-    save_report(data, {"kind": "wifi_join", "at": now, "interface": scope["interface"],
-                       "network": scope["network"], "ssid": scope["ssid"], "bssid": scope["bssid"],
-                       "count": len(devices), "devices": devices})
+    for scope in scopes:
+        scope_id = scope["id"]
+        if scope_id in seen:
+            continue
+        try:
+            devices = wifi_neighbors(scope)
+        except (OSError, RuntimeError, ValueError) as error:
+            join["error"] = str(error)
+            continue
+        seen.add(scope_id)
+        save_report(data, {"kind": "wifi_join", "passive": True, "at": now,
+                           "interface": scope["interface"], "network": scope["network"],
+                           "ssid": scope["ssid"], "bssid": scope["bssid"], "gateway": scope["gateway"],
+                           "count": len(devices), "devices": devices})
+    join["seen"] = sorted(seen)
 
 
 def cron_due(data, now):
-    join = data["wifi_join"]
-    return (join["enabled"] and bool(join["approved"])) or monitoring_due(data, now)
+    return data["wifi_join"]["enabled"] or monitoring_due(data, now)
 
 
 def monitor(data, now):
@@ -561,18 +601,6 @@ def run(args):
             if args.operation == "disable":
                 join.update(enabled=False, seen=[], error=None)
                 return "Wi-Fi connection scans disabled."
-            if args.operation == "remove":
-                join["approved"].pop(args.scope, None)
-                join["seen"] = [scope_id for scope_id in join["seen"] if scope_id != args.scope]
-                return "Wi-Fi approval removed."
-            scope = settings_scope(args.scope)
-            if not scope["wifi_uplink"]:
-                raise RuntimeError("Select an active Wi-Fi uplink.")
-            if len(join["approved"]) >= 32 and args.scope not in join["approved"]:
-                raise RuntimeError("Remove an approval before adding another Wi-Fi network.")
-            join["approved"][args.scope] = {field: scope[field]
-                                           for field in ("ssid", "bssid", "interface", "network")}
-            return "Wi-Fi approved for connection scans."
         if args.action == "clear-reports":
             data["reports"] = []
             return "Reports cleared."
@@ -665,8 +693,7 @@ def main():
     preferences.add_argument("--ports", required=True)
     preferences.add_argument("--background", action="store_true")
     wifi_join = actions.add_parser("wifi-join")
-    wifi_join.add_argument("operation", choices=("enable", "disable", "approve", "remove"))
-    wifi_join.add_argument("scope", nargs="?", default="")
+    wifi_join.add_argument("operation", choices=("enable", "disable"))
     settings = actions.add_parser("settings")
     settings.add_argument("--enabled", action="store_true")
     settings.add_argument("--scope", default="")
