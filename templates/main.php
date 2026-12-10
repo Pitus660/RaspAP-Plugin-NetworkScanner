@@ -11,8 +11,118 @@ $escape = static fn (mixed $value): string => htmlspecialchars((string) $value, 
 $url = static fn (string $name): string => $route . '?tab=' . $name;
 $stamp = static fn (int $at): string => gmdate('Y-m-d H:i', $at) . ' UTC';
 $networkLabel = static fn (array $scope): string =>
-    $scope['interface'] . ' · ' . $scope['label'] . ' · ' . $scope['network'] . ' (local ' . $scope['address'] . ')';
+    $scope['interface'] . ' · ' . (($scope['ssid'] ?? '') ?: $scope['label'])
+    . ' · ' . $scope['network'] . ' (local ' . $scope['address'] . ')';
 $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Reports', 'settings' => 'Settings', 'about' => 'About'];
+$renderManual = static function (array $data) use ($canChange, $escape, $url, $stamp, $networkLabel): void {
+    $scan = $data['manual'];
+    $job = $scan['job'] ?? null;
+    $pending = $job !== null && in_array($job['state'], ['queued', 'running'], true);
+    ?>
+        <?php if ($scan !== null): ?>
+          <h2 class="h6">Last manual scan</h2>
+          <p><?= $escape($networkLabel($scan['scope'])) ?> · <?= $escape($stamp($scan['at'])) ?></p>
+          <?php if ($job !== null): ?>
+            <div class="alert <?= $job['state'] === 'failed' ? 'alert-warning' : ($pending ? 'alert-info' : 'alert-success') ?>"
+                 role="status" id="network-scanner-progress" data-state="<?= $escape($job['state']) ?>"
+                 data-done="<?= $escape($job['done']) ?>" data-job="<?= $escape($job['id']) ?>"
+                 data-url="<?= $escape($url('scan')) ?>">
+              <p class="mb-1">
+                <?php if ($pending): ?>Background TCP check in progress.
+                <?php elseif ($job['state'] === 'failed'): ?>Background TCP check stopped. <?= $escape($job['message']) ?>
+                <?php else: ?>Background TCP check finished.
+                <?php endif; ?>
+                <?= $escape($job['done']) ?> of <?= $escape($job['total']) ?> addresses processed.
+                <?php if ($job['skipped']): ?><?= $escape($job['skipped']) ?> skipped.<?php endif; ?>
+              </p>
+              <progress max="<?= $escape($job['total']) ?>" value="<?= $escape($job['done']) ?>"
+                        class="w-100" aria-label="Addresses processed"></progress>
+            </div>
+          <?php endif; ?>
+          <?php if (!$scan['devices']): ?>
+            <p>No devices responded on this network.</p>
+          <?php else: ?>
+            <div class="table-responsive">
+              <table class="table table-sm align-middle">
+                <thead><tr><th>Hostname / IP</th><th>MAC address</th><th>Vendor</th><th>Device type</th><th>Open TCP ports</th></tr></thead>
+                <tbody>
+                  <?php foreach ($scan['devices'] as $device): ?>
+                    <?php $override = $data['types'][$scan['scope']['id'] . '/' . $device['mac']] ?? ''; ?>
+                    <tr>
+                      <td>
+                        <?php if ($device['name'] !== ''): ?><strong><?= $escape($device['name']) ?></strong><br><?php endif; ?>
+                        <?= $escape($device['ips'] ? implode(', ', $device['ips']) : 'Associated · IPv4 unavailable') ?>
+                      </td>
+                      <td><code><?= $escape($device['mac']) ?></code></td>
+                      <td><?= $escape($device['vendor'] ?: 'Unknown') ?></td>
+                      <td>
+                        <span data-live-type="<?= $escape($device['mac']) ?>"><?= $escape($device['type']) ?></span>
+                        <?php if ($canChange): ?>
+                          <details>
+                            <summary>Edit type</summary>
+                            <form action="<?= $escape($url('scan')) ?>" method="post" class="mt-1">
+                              <?= CSRF::hiddenField() ?>
+                              <input type="hidden" name="scope" value="<?= $escape($scan['scope']['id']) ?>">
+                              <input type="hidden" name="mac" value="<?= $escape($device['mac']) ?>">
+                              <select name="type" class="form-select form-select-sm mb-1" aria-label="Device type for <?= $escape($device['mac']) ?>">
+                                <option value="">Automatic</option>
+                                <?php foreach ($data['device_types'] as $type): ?>
+                                  <option<?= $override === $type ? ' selected' : '' ?>><?= $escape($type) ?></option>
+                                <?php endforeach; ?>
+                              </select>
+                              <button type="submit" name="operation" value="type" class="btn btn-sm btn-outline-secondary">Save type</button>
+                            </form>
+                          </details>
+                        <?php endif; ?>
+                      </td>
+                      <td>
+                        <?php foreach ($device['ips'] as $address): ?>
+                          <?php
+                          $ports = $device['checks'][$address] ?? null;
+                          $portError = $device['check_errors'][$address] ?? null;
+                          ?>
+                          <div class="mb-1" data-live-port="<?= $escape($device['mac'] . '/' . $address) ?>">
+                            <?php if ($ports !== null): ?>
+                              <?php if ($ports): ?>
+                                <?php foreach ($ports as $port): ?>
+                                  <span class="badge bg-secondary"><?= $escape($port['port'] . ($port['service'] !== '' ? ' · ' . $port['service'] : '')) ?></span>
+                                <?php endforeach; ?>
+                              <?php else: ?>
+                                <span class="text-muted">No selected TCP ports were open.</span>
+                              <?php endif; ?>
+                            <?php endif; ?>
+                            <?php if ($portError !== null): ?>
+                              <p class="small text-warning mb-1"><?= $escape($portError) ?></p>
+                            <?php endif; ?>
+                            <?php if ($canChange && !$pending): ?>
+                              <form action="<?= $escape($url('scan')) ?>" method="post">
+                                <?= CSRF::hiddenField() ?>
+                                <input type="hidden" name="scope" value="<?= $escape($scan['scope']['id']) ?>">
+                                <input type="hidden" name="mac" value="<?= $escape($device['mac']) ?>">
+                                <input type="hidden" name="address" value="<?= $escape($address) ?>">
+                                <button type="submit" name="operation" value="ports" class="btn btn-sm btn-outline-secondary"><?= $ports === null ? 'Check' : 'Recheck' ?> <?= $escape($address) ?></button>
+                              </form>
+                            <?php elseif ($ports === null): ?>
+                              <span class="text-muted">Unchecked</span>
+                            <?php endif; ?>
+                          </div>
+                        <?php endforeach; ?>
+                        <?php if (!$device['ips']): ?>—<?php endif; ?>
+                      </td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
+            <p class="text-muted small mb-0">Ports are checked from this router. Service labels are hints based on port number.</p>
+          <?php endif; ?>
+        <?php endif; ?>
+    <?php
+};
+if (!empty($fragment)) {
+    $renderManual($data);
+    return;
+}
 ?>
 <section class="card shadow" aria-labelledby="network-scanner-title">
   <div class="card-header page-card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
@@ -89,127 +199,78 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
             </fieldset>
           </form>
         <?php endif; ?>
-        <?php if ($scan !== null): ?>
-          <h2 class="h6">Last manual scan</h2>
-          <p><?= $escape($networkLabel($scan['scope'])) ?> · <?= $escape($stamp($scan['at'])) ?></p>
-          <?php if ($pending): ?>
-            <div class="alert alert-info" role="status" id="network-scanner-progress"
-                 data-job="<?= $escape($job['id']) ?>" data-url="<?= $escape($url('scan')) ?>">
-              Background TCP check in progress. <span><?= $escape($job['done']) ?> of <?= $escape($job['total']) ?> addresses processed.</span>
-            </div>
-            <script>
-              (() => {
-                const progress = document.getElementById('network-scanner-progress');
-                const status = progress.querySelector('span');
-                async function poll() {
-                  try {
-                    const response = await fetch(progress.dataset.url + '&port_status=1', {cache: 'no-store'});
-                    if (response.ok) {
-                      const documentText = await response.text();
-                      const page = new DOMParser().parseFromString(documentText, 'text/html');
-                      const payload = page.getElementById('network-scanner-job-status');
-                      if (payload) {
-                        const {job} = JSON.parse(payload.content.textContent);
-                        if (!job || job.id !== progress.dataset.job || !['queued', 'running'].includes(job.state)) {
-                          window.location.replace(progress.dataset.url);
-                          return;
-                        }
-                        status.textContent = job.done + ' of ' + job.total + ' addresses processed.';
-                      }
-                    }
-                  } catch {
-                    // A temporary connection failure does not interrupt the worker.
+        <?php
+        $join = $data['wifi_join'] ?? null;
+        $canApprove = false;
+        foreach ($data['scopes'] as $scope) {
+            if (!empty($scope['wifi_uplink']) && !isset($join['approved'][$scope['id']])) {
+                $canApprove = true;
+                break;
+            }
+        }
+        ?>
+        <?php if (!empty($join['enabled']) && $canApprove): ?>
+          <p>Connected to a Wi-Fi uplink awaiting approval for connection scans.
+            <a href="<?= $escape($url('settings')) ?>">Review in Settings</a>.
+          </p>
+        <?php endif; ?>
+        <?php foreach ($data['reports'] ?? [] as $report): ?>
+          <?php if (($report['kind'] ?? '') !== 'wifi_join') continue; ?>
+          <p>Last Wi-Fi connection scan on <strong><?= $escape($report['ssid'] ?: $report['bssid']) ?></strong>
+            found <?= $escape($report['count']) ?> devices at <?= $escape($stamp($report['at'])) ?>.
+            <a href="<?= $escape($url('reports')) ?>">View report</a>.
+          </p>
+          <?php break; ?>
+        <?php endforeach; ?>
+        <?php $renderManual($data); ?>
+        <?php if ($pending): ?>
+          <script>
+            (() => {
+              const progressId = 'network-scanner-progress';
+              const selector = '[data-live-type], [data-live-port]';
+              const initial = document.getElementById(progressId);
+              const url = initial.dataset.url;
+              const jobId = initial.dataset.job;
+              let failures = 0;
+
+              async function poll() {
+                const shown = document.getElementById(progressId);
+                try {
+                  const response = await fetch(url + '&port_status=1', {cache: 'no-store'});
+                  if (!response.ok) throw new Error('Status unavailable');
+                  const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+                  const result = page.getElementById('network-scanner-job-status');
+                  if (!result) throw new Error('Status unavailable');
+                  const current = result.content.getElementById(progressId);
+                  if (!current || current.dataset.job !== jobId) {
+                    shown.querySelector('p').textContent = 'Another scan replaced these results. Refresh to view it.';
+                    return;
                   }
-                  window.setTimeout(poll, 3000);
+                  if (failures || current.dataset.done !== shown.dataset.done || current.dataset.state !== shown.dataset.state) {
+                    const updates = new Map([...result.content.querySelectorAll(selector)].map(
+                      row => [row.dataset.liveType ?? row.dataset.livePort, row]
+                    ));
+                    document.querySelectorAll(selector).forEach(row => {
+                      const update = updates.get(row.dataset.liveType ?? row.dataset.livePort);
+                      if (update) row.replaceWith(update);
+                    });
+                    shown.replaceWith(current);
+                  }
+                  failures = 0;
+                  if (!['queued', 'running'].includes(current.dataset.state)) return;
+                } catch {
+                  if (++failures === 3) {
+                    const warning = document.createElement('p');
+                    warning.className = 'mb-0';
+                    warning.textContent = 'Live updates are temporarily unavailable. Retrying…';
+                    shown.append(warning);
+                  }
                 }
-                window.setTimeout(poll, 3000);
-              })();
-            </script>
-          <?php elseif ($job !== null && $job['state'] === 'complete'): ?>
-            <p class="alert alert-success" role="status">
-              Background TCP check finished. <?= $escape($job['total'] - $job['skipped']) ?> addresses checked.
-              <?php if ($job['skipped']): ?><?= $escape($job['skipped']) ?> skipped.<?php endif; ?>
-            </p>
-          <?php elseif ($job !== null && $job['state'] === 'failed'): ?>
-            <p class="alert alert-warning" role="status">Background TCP check stopped. <?= $escape($job['message']) ?></p>
-          <?php endif; ?>
-          <?php if (!$scan['devices']): ?>
-            <p>No devices responded on this network.</p>
-          <?php else: ?>
-            <div class="table-responsive">
-              <table class="table table-sm align-middle">
-                <thead><tr><th>Hostname / IP</th><th>MAC address</th><th>Vendor</th><th>Device type</th><th>Open TCP ports</th></tr></thead>
-                <tbody>
-                  <?php foreach ($scan['devices'] as $device): ?>
-                    <?php $override = $data['types'][$scan['scope']['id'] . '/' . $device['mac']] ?? ''; ?>
-                    <tr>
-                      <td>
-                        <?php if ($device['name'] !== ''): ?><strong><?= $escape($device['name']) ?></strong><br><?php endif; ?>
-                        <?= $escape($device['ips'] ? implode(', ', $device['ips']) : 'Associated · IPv4 unavailable') ?>
-                      </td>
-                      <td><code><?= $escape($device['mac']) ?></code></td>
-                      <td><?= $escape($device['vendor'] ?: 'Unknown') ?></td>
-                      <td>
-                        <?= $escape($device['type']) ?>
-                        <?php if ($canChange): ?>
-                          <details>
-                            <summary>Edit type</summary>
-                            <form action="<?= $escape($url('scan')) ?>" method="post" class="mt-1">
-                              <?= CSRF::hiddenField() ?>
-                              <input type="hidden" name="scope" value="<?= $escape($scan['scope']['id']) ?>">
-                              <input type="hidden" name="mac" value="<?= $escape($device['mac']) ?>">
-                              <select name="type" class="form-select form-select-sm mb-1" aria-label="Device type for <?= $escape($device['mac']) ?>">
-                                <option value="">Automatic</option>
-                                <?php foreach ($data['device_types'] as $type): ?>
-                                  <option<?= $override === $type ? ' selected' : '' ?>><?= $escape($type) ?></option>
-                                <?php endforeach; ?>
-                              </select>
-                              <button type="submit" name="operation" value="type" class="btn btn-sm btn-outline-secondary">Save type</button>
-                            </form>
-                          </details>
-                        <?php endif; ?>
-                      </td>
-                      <td>
-                        <?php foreach ($device['ips'] as $address): ?>
-                          <?php
-                          $ports = $device['checks'][$address] ?? null;
-                          $portError = $device['check_errors'][$address] ?? null;
-                          ?>
-                          <div class="mb-1">
-                            <?php if ($ports !== null): ?>
-                              <?php if ($ports): ?>
-                                <?php foreach ($ports as $port): ?>
-                                  <span class="badge bg-secondary"><?= $escape($port['port'] . ($port['service'] !== '' ? ' · ' . $port['service'] : '')) ?></span>
-                                <?php endforeach; ?>
-                              <?php else: ?>
-                                <span class="text-muted">No selected TCP ports were open.</span>
-                              <?php endif; ?>
-                            <?php endif; ?>
-                            <?php if ($portError !== null): ?>
-                              <p class="small text-warning mb-1"><?= $escape($portError) ?></p>
-                            <?php endif; ?>
-                            <?php if ($canChange && !$pending): ?>
-                              <form action="<?= $escape($url('scan')) ?>" method="post">
-                                <?= CSRF::hiddenField() ?>
-                                <input type="hidden" name="scope" value="<?= $escape($scan['scope']['id']) ?>">
-                                <input type="hidden" name="mac" value="<?= $escape($device['mac']) ?>">
-                                <input type="hidden" name="address" value="<?= $escape($address) ?>">
-                                <button type="submit" name="operation" value="ports" class="btn btn-sm btn-outline-secondary"><?= $ports === null ? 'Check' : 'Recheck' ?> <?= $escape($address) ?></button>
-                              </form>
-                            <?php elseif ($ports === null): ?>
-                              <span class="text-muted">Unchecked</span>
-                            <?php endif; ?>
-                          </div>
-                        <?php endforeach; ?>
-                        <?php if (!$device['ips']): ?>—<?php endif; ?>
-                      </td>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-              </table>
-            </div>
-            <p class="text-muted small mb-0">Ports are checked from this router. Service labels are hints based on port number.</p>
-          <?php endif; ?>
+                window.setTimeout(poll, 1000);
+              }
+              window.setTimeout(poll, 1000);
+            })();
+          </script>
         <?php endif; ?>
 
       <?php elseif ($data !== null && $tab === 'monitoring'): ?>
@@ -322,6 +383,65 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
           </fieldset>
         </form>
 
+        <?php
+        $join = $data['wifi_join'] ?? ['enabled' => false, 'approved' => [], 'error' => null];
+        $newUplinks = array_filter($data['scopes'] ?? [], static fn (array $scope): bool =>
+            !empty($scope['wifi_uplink']) && !isset($join['approved'][$scope['id']]));
+        ?>
+        <section class="mt-4" aria-labelledby="ns-wifi-join">
+          <h2 class="h6" id="ns-wifi-join">Wi-Fi connection scans</h2>
+          <p>Discover devices when the router connects to an approved Wi-Fi uplink. Results appear in Reports.</p>
+          <?php if ($join['error'] !== null && $join['enabled']): ?>
+            <p class="alert alert-warning">Wi-Fi connection scan failed. <?= $escape($join['error']) ?></p>
+          <?php endif; ?>
+          <?php if ($canChange): ?>
+            <form action="<?= $escape($url('settings')) ?>" method="post" class="mb-3">
+              <?= CSRF::hiddenField() ?>
+              <button type="submit" class="btn btn-outline-secondary" name="operation"
+                      value="<?= $join['enabled'] ? 'wifi-disable' : 'wifi-enable' ?>">
+                <?= $join['enabled'] ? 'Disable Wi-Fi connection scans' : 'Enable Wi-Fi connection scans' ?>
+              </button>
+            </form>
+            <?php if ($newUplinks): ?>
+              <form action="<?= $escape($url('settings')) ?>" method="post" class="mb-3">
+                <?= CSRF::hiddenField() ?>
+                <label class="form-label" for="ns-wifi-approve">Connected Wi-Fi uplink to approve</label>
+                <select class="form-select mb-2" id="ns-wifi-approve" name="scope" required>
+                  <option value="">Select a Wi-Fi uplink</option>
+                  <?php foreach ($newUplinks as $scope): ?>
+                    <option value="<?= $escape($scope['id']) ?>"><?= $escape($networkLabel($scope) . ' · ' . $scope['bssid']) ?></option>
+                  <?php endforeach; ?>
+                </select>
+                <div class="form-check mb-2">
+                  <input class="form-check-input" id="ns-wifi-permission" type="checkbox" name="authorized_network" value="1" required>
+                  <label class="form-check-label" for="ns-wifi-permission">I have permission to scan this Wi-Fi network when connected.</label>
+                </div>
+                <button type="submit" class="btn btn-primary" name="operation" value="wifi-approve">Approve Wi-Fi</button>
+              </form>
+            <?php endif; ?>
+          <?php endif; ?>
+          <?php if ($join['approved']): ?>
+            <h3 class="h6">Approved Wi-Fi networks</h3>
+            <ul class="list-unstyled mb-0">
+              <?php foreach ($join['approved'] as $id => $approved): ?>
+                <li class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                  <span><?= $escape(($approved['ssid'] ?: 'Hidden SSID') . ' · ' . $approved['bssid']
+                      . ' · ' . $approved['interface'] . ' · ' . $approved['network']) ?></span>
+                  <?php if ($canChange): ?>
+                    <form action="<?= $escape($url('settings')) ?>" method="post">
+                      <?= CSRF::hiddenField() ?>
+                      <input type="hidden" name="scope" value="<?= $escape($id) ?>">
+                      <button type="submit" class="btn btn-sm btn-outline-secondary" name="operation" value="wifi-remove">Remove</button>
+                    </form>
+                  <?php endif; ?>
+                </li>
+              <?php endforeach; ?>
+            </ul>
+          <?php elseif (!$newUplinks): ?>
+            <p class="mb-0">Connect to a Wi-Fi uplink to approve it here.</p>
+          <?php endif; ?>
+        </section>
+
       <?php elseif ($data !== null && $tab === 'reports'): ?>
         <?php if ($data['reports'] && $canChange): ?>
           <details class="mb-3">
@@ -337,11 +457,11 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
           </details>
         <?php endif; ?>
         <?php if (!$data['reports']): ?>
-          <p>Reports will appear after the first successful monitoring scan.</p>
+          <p>Reports will appear after the first successful monitoring or Wi-Fi connection scan.</p>
         <?php else: ?>
           <div class="table-responsive">
             <table class="table table-sm align-top">
-              <thead><tr><th>Scan time</th><th>Interface / network</th><th>Seen</th><th>Device changes</th></tr></thead>
+              <thead><tr><th>Scan time</th><th>Interface / network</th><th>Seen</th><th>Scan results</th></tr></thead>
               <tbody>
                 <?php foreach ($data['reports'] as $report): ?>
                   <tr>
@@ -349,7 +469,23 @@ $tabNames = ['scan' => 'Scan', 'monitoring' => 'Monitoring', 'reports' => 'Repor
                     <td><?= $escape($report['interface'] . ' · ' . $report['network']) ?></td>
                     <td><?= $escape($report['count']) ?></td>
                     <td>
-                      <?php if ($report['baseline']): ?>
+                      <?php if (($report['kind'] ?? '') === 'wifi_join'): ?>
+                        <details>
+                          <summary>Wi-Fi connection scan · <?= $escape($report['ssid'] ?: $report['bssid']) ?></summary>
+                          <?php if (!$report['devices']): ?>
+                            <p class="mb-0">No devices detected.</p>
+                          <?php else: ?>
+                            <ul class="mb-0">
+                              <?php foreach ($report['devices'] as $device): ?>
+                                <li>
+                                  <?= $escape($device['name'] ?: $device['type']) ?> · <code><?= $escape($device['mac']) ?></code>
+                                  <?php if ($device['ips']): ?> · <?= $escape(implode(', ', $device['ips'])) ?><?php endif; ?>
+                                </li>
+                              <?php endforeach; ?>
+                            </ul>
+                          <?php endif; ?>
+                        </details>
+                      <?php elseif ($report['baseline']): ?>
                         Baseline recorded
                       <?php elseif (!$report['new'] && !$report['returned'] && !$report['missing']): ?>
                         No changes

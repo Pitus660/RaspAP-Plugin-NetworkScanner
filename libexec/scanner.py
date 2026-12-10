@@ -82,6 +82,7 @@ def interface_contexts():
         managed = mode_match and mode_match[1] == "managed"
         access_point = mode_match and mode_match[1] == "AP"
         anchor = ""
+        ssid = ""
         label = "Ethernet / bridge"
         if managed:
             label = "Wi-Fi uplink"
@@ -90,6 +91,8 @@ def interface_contexts():
             if not match:
                 continue
             anchor = match[1].lower()
+            ssid_match = re.search(r"^\s*SSID: (.*)$", peer, re.MULTILINE)
+            ssid = ssid_match[1][:64] if ssid_match else ""
         elif access_point:
             label = "Wi-Fi hotspot"
             anchor = link.get("address", "").lower()
@@ -128,6 +131,7 @@ def interface_contexts():
                 "interface": name, "address": str(local.ip), "network": str(network),
                 "label": label, "gateway": gateway, "monitorable": bool(MAC.fullmatch(identity)),
                 "access_point": bool(access_point), "gateway_mac": identity if not mode_match else "",
+                "wifi_uplink": bool(managed), "ssid": ssid, "bssid": anchor if managed else "",
             }
 
 
@@ -296,6 +300,7 @@ def read_state():
     except FileNotFoundError:
         data = {"settings": DEFAULTS.copy(), "manual": None, "monitor": None, "reports": [], "status": None}
     data["preferences"] = {**DEFAULT_PREFERENCES, **data.get("preferences", {})}
+    data.setdefault("wifi_join", {"enabled": False, "approved": {}, "seen": [], "error": None})
     data["reports"] = data["reports"][:data["preferences"]["report_limit"]]
     return data
 
@@ -311,18 +316,22 @@ def parse_ports(raw):
 
 
 @contextlib.contextmanager
-def locked_state(blocking=False):
+def locked_state(blocking=False, skip_unchanged=False):
     with (STATE / "state.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError as error:
             raise RuntimeError("A scan is already running. Try again shortly.") from error
         data = read_state()
+        previous = json.dumps(data, ensure_ascii=True) if skip_unchanged else None
         yield data
+        encoded = json.dumps(data, ensure_ascii=True)
+        if encoded == previous:
+            return
         with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as target:
             temporary = Path(target.name)
             try:
-                json.dump(data, target, ensure_ascii=True)
+                target.write(encoded)
                 target.flush()
                 os.fsync(target.fileno())
                 temporary.replace(STATE / "state.json")
@@ -456,6 +465,40 @@ def monitoring_due(data, now):
     return settings["enabled"] and (not status or now - status["at"] >= settings["interval"] * 60)
 
 
+def save_report(data, report):
+    data["reports"] = [report, *data["reports"]][:data["preferences"]["report_limit"]]
+
+
+def scan_joined_wifi(data, now):
+    join = data["wifi_join"]
+    if not join["enabled"] or not join["approved"]:
+        return
+    try:
+        scopes = {scope["id"]: scope for scope in interface_contexts()
+                  if scope["wifi_uplink"] and scope["id"] in join["approved"]}
+        seen = set(join["seen"]).intersection(scopes)
+        join["seen"] = sorted(seen)
+        scope = next((scope for scope_id, scope in scopes.items() if scope_id not in seen), None)
+        if scope is None:
+            join["error"] = None
+            return
+        devices = discover(scope)
+    except (OSError, RuntimeError, ValueError) as error:
+        join["error"] = str(error)
+        return
+    apply_types(data, scope, devices)
+    join["seen"].append(scope["id"])
+    join["error"] = None
+    save_report(data, {"kind": "wifi_join", "at": now, "interface": scope["interface"],
+                       "network": scope["network"], "ssid": scope["ssid"], "bssid": scope["bssid"],
+                       "count": len(devices), "devices": devices})
+
+
+def cron_due(data, now):
+    join = data["wifi_join"]
+    return (join["enabled"] and bool(join["approved"])) or monitoring_due(data, now)
+
+
 def monitor(data, now):
     if not monitoring_due(data, now):
         return
@@ -478,7 +521,7 @@ def monitor(data, now):
               "count": len(devices), "baseline": prior is None, **changes}
     if prior is None:
         report["new"] = []
-    data["reports"] = [report, *data["reports"]][:data["preferences"]["report_limit"]]
+    save_report(data, report)
 
 
 def run(args):
@@ -495,16 +538,41 @@ def run(args):
     if args.action == "job":
         scan = read_state()["manual"]
         return {"job": scan.get("job") if scan else None}
+    if args.action == "scan-view":
+        state = read_state()
+        return {"manual": state["manual"], "types": state.get("types", {}), "device_types": TYPES}
     if args.action == "background":
         background_ports()
         return None
-    if args.action == "cron" and not monitoring_due(read_state(), int(time.time())):
+    if args.action == "cron" and not cron_due(read_state(), int(time.time())):
         return None
 
-    with locked_state() as data:
+    with locked_state(skip_unchanged=args.action == "cron") as data:
         if args.action == "cron":
-            monitor(data, int(time.time()))
+            now = int(time.time())
+            scan_joined_wifi(data, now)
+            monitor(data, now)
             return None
+        if args.action == "wifi-join":
+            join = data["wifi_join"]
+            if args.operation == "enable":
+                join["enabled"] = True
+                return "Wi-Fi connection scans enabled."
+            if args.operation == "disable":
+                join.update(enabled=False, seen=[], error=None)
+                return "Wi-Fi connection scans disabled."
+            if args.operation == "remove":
+                join["approved"].pop(args.scope, None)
+                join["seen"] = [scope_id for scope_id in join["seen"] if scope_id != args.scope]
+                return "Wi-Fi approval removed."
+            scope = settings_scope(args.scope)
+            if not scope["wifi_uplink"]:
+                raise RuntimeError("Select an active Wi-Fi uplink.")
+            if len(join["approved"]) >= 32 and args.scope not in join["approved"]:
+                raise RuntimeError("Remove an approval before adding another Wi-Fi network.")
+            join["approved"][args.scope] = {field: scope[field]
+                                           for field in ("ssid", "bssid", "interface", "network")}
+            return "Wi-Fi approved for connection scans."
         if args.action == "clear-reports":
             data["reports"] = []
             return "Reports cleared."
@@ -582,7 +650,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
-    for action in ("arp", "status", "cron", "job", "background", "clear-reports"):
+    for action in ("arp", "status", "cron", "job", "scan-view", "background", "clear-reports"):
         actions.add_parser(action)
     actions.add_parser("scan").add_argument("scope")
     ports = actions.add_parser("ports")
@@ -596,6 +664,9 @@ def main():
     preferences.add_argument("--report-limit", type=int, required=True)
     preferences.add_argument("--ports", required=True)
     preferences.add_argument("--background", action="store_true")
+    wifi_join = actions.add_parser("wifi-join")
+    wifi_join.add_argument("operation", choices=("enable", "disable", "approve", "remove"))
+    wifi_join.add_argument("scope", nargs="?", default="")
     settings = actions.add_parser("settings")
     settings.add_argument("--enabled", action="store_true")
     settings.add_argument("--scope", default="")

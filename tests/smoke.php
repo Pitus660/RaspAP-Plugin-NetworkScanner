@@ -87,6 +87,14 @@ namespace {
     ]);
     check(str_contains($settings, 'value="30"') && str_contains($settings, 'value="22, 8080"'), 'Missing saved preferences.');
     check(str_contains($settings, 'Check selected TCP ports in the background'), 'Missing background option.');
+    check(str_contains($settings, 'Wi-Fi connection scans'), 'Missing connection scan controls.');
+    $progress = $plugin->renderTemplate('main', $payload + [
+        'tab' => 'scan', 'fragment' => true,
+        'data' => ['manual' => ['at' => 100, 'scope' => $scope, 'devices' => [],
+            'job' => ['id' => 'test-job', 'state' => 'running', 'done' => 1, 'total' => 3, 'skipped' => 0]]],
+    ]);
+    check(str_contains($progress, 'data-done="1"') && str_contains($progress, '<progress max="3" value="1"'), 'Missing live progress.');
+    check(!str_contains($progress, 'nav-tabs'), 'Status fragment contains the whole Scan page.');
     $reports = $plugin->renderTemplate('main', $payload + [
         'tab' => 'reports',
         'data' => ['reports' => [['at' => 100, 'interface' => 'wlan1', 'network' => '192.168.1.0/24',

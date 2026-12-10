@@ -31,7 +31,15 @@ Inventory is limited to directly attached private IPv4 LANs. On larger networks 
 
 Choose the TCP ports in **Settings**. Click **Check** next to a discovered IPv4 address to test the selected ports. The default list covers common local services. The check is bound to the selected interface and reports ports reachable from the RaspAP host. A service label is based on the TCP port number. The tool does not verify the software or version behind a port. Use **Edit type** to override a suggested type for that MAC address and network.
 
-Turn on **Check selected TCP ports in the background** to apply your list automatically after a manual scan, on each IPv4 address found on the chosen interface. Results appear in **Scan** when the checks finish. You can close the page while they run and return later to review the results. The background check uses the port list saved at the start of the scan. Configure up to 64 distinct port numbers.
+Turn on **Check selected TCP ports in the background** to apply your list automatically after a manual scan, on each IPv4 address found on the chosen interface. Follow the progress bar and see open ports in **Scan** as each address is processed. The final status stays visible until the next manual scan. You can close the page while they run and return later to review the results. The background check uses the port list saved at the start of the scan. Configure up to 64 distinct port numbers.
+
+## Scan when Wi-Fi connects
+
+Open **Settings → Wi-Fi connection scans** and select **Enable Wi-Fi connection scans**. While connected to a Wi-Fi uplink you have permission to scan, select it under **Connected Wi-Fi uplink to approve** and select **Approve Wi-Fi**.
+
+The existing cron job checks for connections every minute. It runs one device discovery when it first sees an approved uplink and again after detecting a disconnect and reconnection. Approval is tied to the adapter, access point BSSID, and subnet. A different access point using the same Wi-Fi name needs its own approval. A reconnect that begins and ends between cron checks may go unnoticed.
+
+The automatic scan inventories local IPv4 devices and records the result in **Reports**. The manual scan and its background TCP checks are available independently in **Scan**.
 
 ## Schedule monitoring
 
@@ -39,7 +47,7 @@ Select a network in **Monitoring**, set the interval and missing-device threshol
 
 A missed observation is different from a confirmed disconnect. Devices that sleep, change MACs, or stop replying can appear missing. Failed scans do not increment the missing count. The scheduled job checks device presence. Use **Scan** to check TCP ports.
 
-**Reports** keeps the last 30 successful scans by default. Change the limit under **Settings** (1–300). Use **Clear reports** to delete the saved reports while keeping the monitoring baseline and schedule.
+**Reports** keeps the last 30 monitoring and Wi-Fi connection reports by default. Change the limit under **Settings** (1–300). Use **Clear reports** to delete the saved reports while keeping the monitoring baseline and schedule.
 
 Settings, manual results, and reports are stored on the router in `/var/lib/raspap-network-scanner`. Device information stays on the router. Discovery and reports work offline. The **About** version check and updater need access to GitHub.
 
