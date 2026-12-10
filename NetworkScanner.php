@@ -129,13 +129,6 @@ final class NetworkScanner implements PluginInterface
         if ($tab === 'settings' && in_array($operation, ['wifi-enable', 'wifi-disable'], true)) {
             return ['wifi-join', $operation === 'wifi-enable' ? 'enable' : 'disable'];
         }
-        if ($tab === 'settings' && in_array($operation, ['wifi-approve', 'wifi-remove'], true)) {
-            if ($operation === 'wifi-approve') {
-                self::requireAuthorization();
-            }
-            return ['wifi-join', $operation === 'wifi-approve' ? 'approve' : 'remove',
-                self::field('scope', '/\A[a-f0-9]{64}\z/')];
-        }
         if ($tab === 'settings' && $operation === 'save') {
             $arguments = ['preferences',
                 '--report-limit=' . self::field('report_limit', '/\A[0-9]{1,3}\z/'),
