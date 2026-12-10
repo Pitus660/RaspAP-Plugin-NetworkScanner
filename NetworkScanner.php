@@ -45,9 +45,10 @@ final class NetworkScanner implements PluginInterface
         if ($tab === 'scan' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['port_status'])) {
             if ($canView) {
                 try {
-                    $job = self::worker(['job']);
+                    $data = self::worker(['scan-view']);
+                    $fragment = true;
                     echo '<template id="network-scanner-job-status">',
-                        htmlspecialchars(json_encode($job, JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8'),
+                        $this->renderTemplate('main', compact('route', 'canView', 'canChange', 'tab', 'data', 'fragment')),
                         '</template>';
                 } catch (RuntimeException) {
                     http_response_code(503);
@@ -124,6 +125,16 @@ final class NetworkScanner implements PluginInterface
                 throw new RuntimeException('Confirm that you want to delete the saved reports.');
             }
             return ['clear-reports'];
+        }
+        if ($tab === 'settings' && in_array($operation, ['wifi-enable', 'wifi-disable'], true)) {
+            return ['wifi-join', $operation === 'wifi-enable' ? 'enable' : 'disable'];
+        }
+        if ($tab === 'settings' && in_array($operation, ['wifi-approve', 'wifi-remove'], true)) {
+            if ($operation === 'wifi-approve') {
+                self::requireAuthorization();
+            }
+            return ['wifi-join', $operation === 'wifi-approve' ? 'approve' : 'remove',
+                self::field('scope', '/\A[a-f0-9]{64}\z/')];
         }
         if ($tab === 'settings' && $operation === 'save') {
             $arguments = ['preferences',

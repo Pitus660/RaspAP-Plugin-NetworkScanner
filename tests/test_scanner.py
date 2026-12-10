@@ -138,6 +138,31 @@ class ScannerTests(unittest.TestCase):
             self.assertEqual(scan["devices"][0]["type"], "Server / NAS")
             self.assertIn(absent["ips"][0], scan["devices"][1]["check_errors"])
 
+    def test_wifi_connection_scans_only_approved_uplink_once_per_connection(self):
+        wifi = dict(SCOPE, wifi_uplink=True, ssid="Home", bssid="00:11:22:33:44:55")
+        other = dict(wifi, id="other", bssid="00:11:22:33:44:66")
+        wired = dict(wifi, id="wired", wifi_uplink=False)
+        with tempfile.TemporaryDirectory() as directory, patch.object(scanner, "STATE", Path(directory)):
+            with patch.object(scanner, "settings_scope", return_value=wired):
+                with self.assertRaisesRegex(RuntimeError, "active Wi-Fi"):
+                    scanner.run(Namespace(action="wifi-join", operation="approve", scope="wired"))
+            with patch.object(scanner, "settings_scope", return_value=wifi):
+                scanner.run(Namespace(action="wifi-join", operation="approve", scope=wifi["id"]))
+            scanner.run(Namespace(action="wifi-join", operation="enable"))
+            with scanner.locked_state() as data:
+                data["manual"] = {"job": {"id": "in-progress"}}
+            with patch.object(scanner, "interface_contexts", side_effect=[
+                [other, wired], [other, wifi], [wifi], [other], [wifi],
+            ]), patch.object(scanner, "discover", return_value=[DEVICE]) as discover:
+                for _ in range(5):
+                    scanner.run(Namespace(action="cron"))
+            discover.assert_called_with(wifi)
+            self.assertEqual(discover.call_count, 2)
+            result = scanner.read_state()
+            self.assertEqual(result["manual"]["job"]["id"], "in-progress")
+            self.assertEqual([report["kind"] for report in result["reports"]], ["wifi_join", "wifi_join"])
+            self.assertEqual(result["reports"][0]["devices"], [DEVICE])
+
     def test_wired_gateway_change_blocks_full_discovery(self):
         scope = dict(SCOPE, interface="eth0", address="192.168.8.4", gateway="192.168.8.1",
                      gateway_mac="00:11:22:33:44:55", access_point=False)
